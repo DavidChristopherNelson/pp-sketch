@@ -10,6 +10,9 @@ import { splitLessonWords } from '../literacy-lesson/lesson-words.utils';
 import {
   abandonAser,
   ASER_BANKS,
+  ASER_LETTER_IMAGE_INCORRECT_STID,
+  aserLetterImageOffered,
+  failLetterImage,
   ASER_PARAGRAPH_PASSAGE_LEVEL,
   ASER_STORY_PASSAGE_LEVEL,
   type AserBankHistoryEntry,
@@ -40,6 +43,15 @@ export type AserPlan =
           incorrect: number;
           wordIfPassed: string;
           wordIfFailed: string;
+          // First-test letter image path: a fail ends on the game link.
+          gameLinkOnFail?: boolean;
+        };
+        // First-test letter image (run 1's first word): on a miss, the
+        // image instead of the word's letter drill; on a pass, the letter
+        // test over `letters`, returning to `wordIfPassed`.
+        aserLetterImage?: {
+          letters: string[];
+          wordIfPassed: string;
         };
         sentence?: string[];
         passageId?: string;
@@ -53,6 +65,9 @@ export type AserPlan =
       // A test that had to end at this start (no passage left to deliver):
       // the caller stores it on the lesson row so the run is recorded.
       finishedAser: AserState | null;
+      // The first-test letter image went unanswered: the run ended on it and
+      // this lesson opens with the game link (scores set by the caller).
+      gameLinkStid?: string;
     };
 
 const NORMAL: AserPlan = {
@@ -86,6 +101,22 @@ function shuffle<T>(items: readonly T[]): T[] {
   return out;
 }
 
+// Run 1's first word: what the machine needs for the letter image on a miss
+// — the bank letters for the letter test after a pass, and the next ASER
+// word it returns to (the word test goes on with its one wrong answer).
+function letterImageInput(
+  state: AserState,
+  word: string,
+): { aserLetterImage?: { letters: string[]; wordIfPassed: string } } {
+  if (!aserLetterImageOffered(state)) return {};
+  const letters = shuffle(remainingBankItems({ ...state, stage: 'letter' }));
+  const words = shuffle(
+    remainingBankItems({ ...state, stage: 'word' }).filter((w) => w !== word),
+  );
+  if (letters.length === 0 || words.length === 0) return {};
+  return { aserLetterImage: { letters, wordIfPassed: words[0] } };
+}
+
 // Delivers the ASER test inside the normal lesson loop. Reads only — the
 // test state is persisted by LiteracyLessonService inside each lesson row's
 // snapshot (context.aser), the source of truth for scheduling and results.
@@ -101,6 +132,24 @@ export class AserService {
     userId: string,
     prev: AserState | null | undefined,
   ): Promise<AserPlan> {
+    if (
+      prev &&
+      prev.status === 'in_progress' &&
+      prev.letterImage === 'pending'
+    ) {
+      // The first-test letter image was never answered: no second chance —
+      // the letter level is failed and the game link opens the next lesson.
+      const failed = failLetterImage(prev);
+      this.logger.log(
+        `planFreshLesson: ASER run ${prev.run} letter image unanswered for user ${userId} — letter level failed`,
+      );
+      return {
+        kind: 'normal',
+        forcedLevel: failed.placementLevel,
+        finishedAser: failed,
+        gameLinkStid: ASER_LETTER_IMAGE_INCORRECT_STID,
+      };
+    }
     if (prev && prev.status === 'in_progress') {
       // Resume: an item never answered (abandoned) is delivered again; an
       // abandoned letter test restarts on the letters not yet answered.
@@ -240,6 +289,7 @@ export class AserService {
             incorrect: c.incorrect,
             wordIfPassed: spare[0],
             wordIfFailed: spare[spare.length > 1 ? 1 : 0],
+            gameLinkOnFail: state.letterImage === 'passed',
           },
         },
       };
@@ -289,7 +339,11 @@ export class AserService {
       return this.drawNext(userId, { ...state, item: null });
     }
     if (item.stage === 'word') {
-      return { kind: 'aser', aser: state, input: { word: item.value } };
+      return {
+        kind: 'aser',
+        aser: state,
+        input: { word: item.value, ...letterImageInput(state, item.value) },
+      };
     }
     const rows: Array<{ id: string; text: string; level: number }> =
       await this.dataSource.query(

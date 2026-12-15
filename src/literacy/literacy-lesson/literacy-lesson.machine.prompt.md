@@ -86,6 +86,19 @@ omitted / transposed word toward both this cap and the 10 % error budget
   wordIfFailed. The `…-last` guards also fire on a right answer that decides it
   (`aserLetterEndsOnCorrect`). No new stids: the loop's own `…-more` /
   `…-last` stids carry the feedback. Old snapshots rehydrate with undefined.
+- 2026-12, first-test letter image: input/context `aserLetterImage`
+  ({ letters, wordIfPassed }, run 1's first word only). The FIRST word guard
+  (empty-safe, before every checkAnswer guard): wordErrors 0 and the answer
+  empty or not markWord → state `aserLetterImage`, stid
+  `word-aser-skipToLetters`, no drill, no scores. In `aserLetterImage` (one
+  try): any of र ल म क ज said on its own (markLetter per letter, empty =
+  fail) → `routeWrongLetter` with `aserLetters` = { 0, 0, gameLinkOnFail },
+  `wrongLetters` = letters, `word` = wordIfPassed, stid
+  `aser-letterImage-correct` (the service appends the letter's
+  `…-word-routeWrongLetter-drillLetters`); otherwise → `complete`, stid
+  `aser-letterImage-incorrect`. With `gameLinkOnFail`, the wrong answer that
+  would make the 7th (letter, letterNoImage first try) → `complete`, stid
+  `aser-letters-failed` (`aserLetterFailsOnWrong`), letter still scored wrong.
 - Sentence guards pass `maxErrors = 3` at passage levels 9 and 10
   (`FLAT_READ_ERROR_BUDGET`) instead of the 10% budget; the flawed-word cap
   and speed gate are unchanged.

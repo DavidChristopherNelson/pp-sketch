@@ -115,6 +115,7 @@ function makeWorld(due: Record<string, unknown>) {
   } as unknown as Repository<LiteracyLessonStateEntity>;
   const score = {
     gradeAndRecord: jest.fn().mockResolvedValue({ scores: [], floored: [] }),
+    create: jest.fn().mockResolvedValue({}),
   } as unknown as ScoreService;
   const svc = new LiteracyLessonService(repo, ds, score, new AserService(ds));
   const user = { id: 'u1', external_id: '+910000000001' } as never;
@@ -150,6 +151,19 @@ const ONBOARDING = {
   active_ms: 0,
   bank_history: null,
   lesson_level: null,
+};
+
+// A second run due at 2 h that starts at words (lesson level 3): the fast
+// jump and the normal word drill, without the first-test letter image.
+const RETEST_AT_WORDS = {
+  has_lessons: true,
+  last_run: 1,
+  last_milestone: 0,
+  story_passed: false,
+  mpl_b_passed: false,
+  active_ms: 2.1 * 3_600_000,
+  bank_history: [{ run: 1, bank: 'C', shown: true }],
+  lesson_level: 3,
 };
 
 describe('ASER delivered through the lesson loop', () => {
@@ -227,8 +241,8 @@ describe('ASER delivered through the lesson loop', () => {
     expect(w.last().snapshot.context.aser).toBeNull();
   });
 
-  it('first two words wrong → the letter test runs as one letter-loop lesson with the existing stids', async () => {
-    const w = makeWorld(ONBOARDING);
+  it('retest: first two words wrong → the letter test runs as one letter-loop lesson with the existing stids', async () => {
+    const w = makeWorld(RETEST_AT_WORDS);
     await w.next();
     for (let i = 0; i < 2; i++) {
       if (i > 0) await w.next();
@@ -265,8 +279,8 @@ describe('ASER delivered through the lesson loop', () => {
     expect(w.aser().counts.word).toEqual({ correct: 1, incorrect: 2 });
   });
 
-  it('everything wrong at onboarding: word test 0–2 (undecided), letter test 0–7 (failed)', async () => {
-    const w = makeWorld(ONBOARDING);
+  it('retest, everything wrong: word test 0–2 (undecided), letter test 0–7 (failed)', async () => {
+    const w = makeWorld(RETEST_AT_WORDS);
     await w.next();
     for (let i = 0; i < 2; i++) {
       if (i > 0) await w.next();
@@ -284,6 +298,11 @@ describe('ASER delivered through the lesson loop', () => {
     });
     expect(w.aser().counts.letter).toEqual({ correct: 0, incorrect: 7 });
     expect(w.aser().counts.word).toEqual({ correct: 0, incorrect: 2 });
+    // no game link outside the first test
+    expect(w.aser().letterImage).toBeUndefined();
+    expect(w.last().snapshot.context.stateTransitionId).not.toBe(
+      'aser-letters-failed',
+    );
   });
 
   it('an abandoned item is delivered again (resume)', async () => {
@@ -378,7 +397,7 @@ describe('ASER delivered through the lesson loop', () => {
 
   it('the paragraph skips passages containing a word drilled at the word level', async () => {
     const rnd = jest.spyOn(Math, 'random').mockReturnValue(0.1);
-    const w = makeWorld(ONBOARDING);
+    const w = makeWorld(RETEST_AT_WORDS);
     await w.next();
     expect(w.last().snapshot.context.word).toBe('जय'); // in P9[0]
     await w.say(WRONG);
@@ -392,5 +411,177 @@ describe('ASER delivered through the lesson loop', () => {
     await w.next();
     expect(w.last().passage_id).toBe(P9[1].id);
     rnd.mockRestore();
+  });
+});
+
+describe('first ASER test: letter image after a wrong first word', () => {
+  const GAME_LINK_LETTERS = ['क', 'ब', 'र', 'स'];
+  const expectGameLinkScores = (w: ReturnType<typeof makeWorld>) => {
+    const create = (w.score as unknown as { create: jest.Mock }).create;
+    expect(create).toHaveBeenCalledTimes(4);
+    expect(
+      create.mock.calls.map(
+        (c) => (c[0] as { letter_grapheme: string }).letter_grapheme,
+      ),
+    ).toEqual(GAME_LINK_LETTERS);
+    for (const [opts] of create.mock.calls) {
+      expect(opts).toMatchObject({ score: -7.01 });
+    }
+  };
+
+  // Onboarding run → first word wrong → the image.
+  const toImage = async () => {
+    const w = makeWorld(ONBOARDING);
+    await w.next();
+    const out = await w.say(WRONG);
+    return { w, out };
+  };
+
+  it('first word wrong → no letter drill, straight to the letter image', async () => {
+    const { w, out } = await toImage();
+    expect(out.stateTransitionIds).toEqual(['word-aser-skipToLetters']);
+    expect(out.isComplete).toBe(false);
+    expect(w.last().snapshot.value).toBe('aserLetterImage');
+    expect(w.aser()).toMatchObject({
+      stage: 'letter',
+      letterImage: 'pending',
+      status: 'in_progress',
+    });
+    expect(w.aser().counts.word).toEqual({ correct: 0, incorrect: 1 });
+    expect(w.aser().wordDrills).toHaveLength(1);
+  });
+
+  it('first word right → the normal word test, no image', async () => {
+    const w = makeWorld(ONBOARDING);
+    await w.next();
+    const word = w.last().snapshot.context.word as string;
+    const out = await w.say(word);
+    expect(out.stateTransitionIds).toEqual([
+      `${word}-word-complete-correct-first`,
+    ]);
+    expect(w.aser().letterImage).toBeUndefined();
+  });
+
+  it('an empty first answer counts as wrong (no crash)', async () => {
+    const w = makeWorld(ONBOARDING);
+    await w.next();
+    const out = await w.say('');
+    expect(out.stateTransitionIds).toEqual(['word-aser-skipToLetters']);
+  });
+
+  it('a named letter → the normal letter test; passing it returns to the word test with its one wrong word', async () => {
+    const { w } = await toImage();
+    let out = await w.say('म');
+    const queue = w.last().snapshot.context.wrongLetters as string[];
+    expect(queue).toHaveLength(10);
+    expect(out.stateTransitionIds).toEqual([
+      'aser-letterImage-correct',
+      `${queue[0]}-word-routeWrongLetter-drillLetters`,
+    ]);
+    expect(w.aser().letterImage).toBe('passed');
+    expect(w.aser().counts.letter).toEqual({ correct: 0, incorrect: 0 });
+    for (let i = 0; i < 3; i++) await w.say(queue[i]);
+    out = await w.say(queue[3]);
+    const nextWord = w.last().snapshot.context.word as string;
+    expect(out.stateTransitionIds).toEqual([
+      `${nextWord}-letter-word-correct-last`,
+    ]);
+    expect(w.aser()).toMatchObject({
+      stage: 'word',
+      outcomes: { letter: 'passed' },
+      item: { stage: 'word', value: nextWord },
+    });
+    // a wrong word now is the normal drill, counted as the word test's 2nd miss
+    out = await w.say(WRONG);
+    expect(out.stateTransitionIds[0]).toMatch(
+      /-word-routeWrongLetter-drillLetters$/,
+    );
+    expect(w.aser().counts.word).toEqual({ correct: 0, incorrect: 2 });
+    expect(w.aser().status).toBe('in_progress');
+  });
+
+  it('the letter must be said on its own: a word containing it is not enough', async () => {
+    const { w } = await toImage();
+    const out = await w.say('कमल');
+    expect(out.stateTransitionIds).toEqual(['aser-letterImage-incorrect']);
+  });
+
+  it('no letter named → letter level failed (0–1), game link, क ब र स set to -7.01, next lesson a level-2 word', async () => {
+    const { w } = await toImage();
+    let out = await w.say(WRONG);
+    expect(out.stateTransitionIds).toEqual(['aser-letterImage-incorrect']);
+    expect(out.isComplete).toBe(true);
+    expect(w.aser()).toMatchObject({
+      status: 'done',
+      result: 'beginner',
+      placementLevel: 1,
+      letterImage: 'failed',
+      outcomes: { letter: 'failed' },
+    });
+    expect(w.aser().counts.letter).toEqual({ correct: 0, incorrect: 1 });
+    expect(w.aser().counts.word).toEqual({ correct: 0, incorrect: 1 });
+    expectGameLinkScores(w);
+    // the caller chains the next lesson: a normal word lesson
+    out = await w.next();
+    const word = w.last().snapshot.context.word as string;
+    expect(out.stateTransitionIds).toEqual([`${word}-start-word-initial`]);
+    expect(w.last().snapshot.context.aser).toBeNull();
+    expect(w.last().level).toBe(2);
+  });
+
+  it('an empty answer to the image is a fail', async () => {
+    const { w } = await toImage();
+    const out = await w.say('');
+    expect(out.stateTransitionIds).toEqual(['aser-letterImage-incorrect']);
+  });
+
+  it('the image left unanswered (stale) is a fail: game link then the new word, no stale prompt', async () => {
+    const { w } = await toImage();
+    w.last().created_at = new Date(Date.now() - 180_000);
+    const out = await w.say('म');
+    const word = w.last().snapshot.context.word as string;
+    expect(out.stateTransitionIds).toEqual([
+      'aser-letterImage-incorrect',
+      `${word}-start-word-initial`,
+    ]);
+    expect(w.aser()).toMatchObject({
+      status: 'done',
+      letterImage: 'failed',
+      outcomes: { letter: 'failed' },
+    });
+    expect(w.last().snapshot.value).toBe('word');
+    expectGameLinkScores(w);
+  });
+
+  it('failing the letter test after the image → game link, क ब र स set to -7.01', async () => {
+    const { w } = await toImage();
+    await w.say('र');
+    let out = await w.say(WRONG);
+    let guard = 0;
+    while (w.aser().status !== 'done' && guard++ < 100)
+      out = await w.say(WRONG);
+    expect(out.stateTransitionIds[0]).toBe('aser-letters-failed');
+    expect(out.isComplete).toBe(true);
+    expect(w.aser()).toMatchObject({
+      status: 'done',
+      result: 'beginner',
+      outcomes: { letter: 'failed' },
+    });
+    expect(w.aser().counts.letter).toEqual({ correct: 0, incorrect: 7 });
+    expectGameLinkScores(w);
+    out = await w.next();
+    expect(w.last().level).toBe(2);
+  });
+
+  it('the letter test resumed after going quiet keeps the game link on a fail', async () => {
+    const { w } = await toImage();
+    await w.say('र');
+    await w.say(WRONG); // 1 wrong (→ the letter's image drill)
+    w.last().created_at = new Date(Date.now() - 3_600_000);
+    await w.next(); // fresh: the letter test resumes on the letters left
+    expect(w.last().snapshot.context.aserLetters).toMatchObject({
+      incorrect: 1,
+      gameLinkOnFail: true,
+    });
   });
 });
