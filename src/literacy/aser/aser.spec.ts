@@ -7,6 +7,8 @@ import {
   type AserTestScore,
   applyAserTurn,
   ASER_BANKS,
+  aserLetterImageOffered,
+  failLetterImage,
   aserMilestoneForHours,
   type AserStage,
   type AserState,
@@ -343,6 +345,69 @@ describe('letter test turns (one lesson over the bank letters)', () => {
     // its first answer counts as a word answer
     s = applyAserTurn(s, turn(true, 'कप-word-complete-correct-first', 'कप'));
     expect(s.counts.word).toEqual({ correct: 1, incorrect: 2 });
+  });
+});
+
+describe('first-test letter image', () => {
+  it('offered only on the first word of run 1 (started at words)', () => {
+    const s = withItem(fresh(), { stage: 'word', value: 'जय' });
+    expect(aserLetterImageOffered(s)).toBe(true);
+    expect(aserLetterImageOffered(answer(fresh(), false))).toBe(false);
+    expect(aserLetterImageOffered(newAserState(2, 2, 'A', 'word'))).toBe(false);
+    expect(aserLetterImageOffered(newAserState(1, 0, 'A', 'paragraph'))).toBe(
+      false,
+    );
+  });
+
+  it('the skip stid jumps to letters after ONE wrong word (word test undecided)', () => {
+    let s = withItem(fresh(), { stage: 'word', value: 'जय' });
+    s = applyAserTurn(
+      s,
+      turn(false, 'word-aser-skipToLetters', 'जय', {
+        machineState: 'aserLetterImage',
+      }),
+    );
+    expect(s).toMatchObject({ stage: 'letter', letterImage: 'pending' });
+    expect(s.counts.word).toEqual({ correct: 0, incorrect: 1 });
+    expect(s.outcomes.word).toBeUndefined();
+  });
+
+  it('image passed → the letter test; image failed → letters failed 0–1, run over at beginner', () => {
+    let s = withItem(fresh(), { stage: 'word', value: 'जय' });
+    s = applyAserTurn(s, turn(false, 'word-aser-skipToLetters', 'जय'));
+    const passed = applyAserTurn(
+      s,
+      turn(true, 'aser-letterImage-correct', 'कप', {
+        machineState: 'letter',
+      }),
+    );
+    expect(passed).toMatchObject({ letterImage: 'passed', stage: 'letter' });
+    expect(passed.counts.letter).toEqual({ correct: 0, incorrect: 0 });
+    const failed = applyAserTurn(
+      s,
+      turn(false, 'aser-letterImage-incorrect', 'जय', {
+        machineState: 'complete',
+      }),
+    );
+    expect(failed).toMatchObject({
+      status: 'done',
+      result: 'beginner',
+      placementLevel: 1,
+      letterImage: 'failed',
+      outcomes: { letter: 'failed' },
+    });
+    expect(failed.counts.letter).toEqual({ correct: 0, incorrect: 1 });
+    expect(failLetterImage(s)).toEqual(failed);
+  });
+
+  it('letter test passed after the image → back to the word test with its one miss', () => {
+    let s = withItem(fresh(), { stage: 'word', value: 'जय' });
+    s = applyAserTurn(s, turn(false, 'word-aser-skipToLetters', 'जय'));
+    s = applyAserTurn(s, turn(true, 'aser-letterImage-correct', 'कप'));
+    s = answers(s, [true, true, true, true]);
+    expect(s.outcomes.letter).toBe('passed');
+    expect(s.stage).toBe('word');
+    expect(s.counts.word).toEqual({ correct: 0, incorrect: 1 });
   });
 });
 

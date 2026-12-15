@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import { createActor, type InputFrom } from 'xstate';
 import { LiteracyLessonStateEntity } from './literacy-lesson-state.entity';
 import { ScoreService } from '../score/score.service';
+import type { User } from '../../users/user.dto';
 import { tracer } from '../../otel/otel';
 import {
   COMPREHENSION_ANSWER_CORRECT_STATE_TRANSITION_ID,
@@ -31,6 +32,10 @@ import { splitLessonWords } from './lesson-words.utils';
 import { AserService, type AserPlan } from '../aser/aser.service';
 import {
   applyAserTurn,
+  ASER_GAME_LINK_LETTERS,
+  ASER_GAME_LINK_SCORE,
+  ASER_GAME_LINK_STIDS,
+  ASER_LETTER_IMAGE_CORRECT_STID,
   type AserLetterCounts,
   type AserState,
 } from '../aser/aser';
@@ -275,6 +280,9 @@ export class LiteracyLessonService {
           (currentState?.snapshot?.context as { aser?: AserState | null })
             ?.aser ?? null;
         let aserBefore: AserState | null = null;
+        // First-test letter image left unanswered (aser.service): this new
+        // lesson opens with the game link instead of the stale prompt.
+        let gameLinkStid: string | null = null;
 
         if (startFresh) {
           // 5. Start a new lesson — an ASER item when a test is due or in
@@ -289,6 +297,15 @@ export class LiteracyLessonService {
                   )
                 : null;
           let input: InputFrom<typeof machine>;
+          if (plan?.kind === 'normal' && plan.gameLinkStid) {
+            gameLinkStid = plan.gameLinkStid;
+            isStaleRestart = false;
+            // Before the selection, so it can pick words with these letters.
+            await this.setGameLinkScores(
+              validated.user,
+              validated.user_message_id,
+            );
+          }
           if (plan?.kind === 'aser') {
             selectedLevel = null;
             input = {
@@ -469,12 +486,41 @@ export class LiteracyLessonService {
           stateTransitionId: string;
           word?: unknown;
         };
+        // 9b. First-test letter image path ended on the game link: set
+        // क ब र स before the next lesson (chained by the caller on
+        // isComplete) is selected.
+        if (
+          !startFresh &&
+          ASER_GAME_LINK_STIDS.has(snapshotContext.stateTransitionId) &&
+          aserAfter?.status === 'done'
+        ) {
+          await this.setGameLinkScores(
+            validated.user,
+            validated.user_message_id,
+          );
+        }
+
         const stateTransitionIds = isStaleRestart
           ? [
               STALE_LESSON_RESTART_STATE_TRANSITION_ID,
               snapshotContext.stateTransitionId,
             ]
-          : [snapshotContext.stateTransitionId];
+          : gameLinkStid
+            ? [gameLinkStid, snapshotContext.stateTransitionId]
+            : [snapshotContext.stateTransitionId];
+        // A named letter on the first-test letter image: the praise, then
+        // the ASER letter test's own opening prompt.
+        if (
+          snapshotContext.stateTransitionId === ASER_LETTER_IMAGE_CORRECT_STID
+        ) {
+          const firstLetter = (snapshot.context as { wrongLetters?: string[] })
+            .wrongLetters?.[0];
+          if (firstLetter) {
+            stateTransitionIds.push(
+              `${firstLetter}-word-routeWrongLetter-drillLetters`,
+            );
+          }
+        }
         stateTransitionIds.push(...flooredStids);
 
         const isComplete = snapshot.status === 'done';
@@ -724,6 +770,30 @@ export class LiteracyLessonService {
       [level, seenPassageIds],
     );
     return rows[0] ? { ...rows[0], reused: true } : null;
+  }
+
+  // First-test letter image path ended on the game link: क ब र स are set to
+  // ASER_GAME_LINK_SCORE (aser/aser.ts). Best effort, like grading.
+  private async setGameLinkScores(
+    user: User,
+    userMessageId: string,
+  ): Promise<void> {
+    try {
+      await Promise.all(
+        ASER_GAME_LINK_LETTERS.map((grapheme) =>
+          this.scoreService.create({
+            user,
+            letter_grapheme: grapheme,
+            score: ASER_GAME_LINK_SCORE,
+            user_message_id: userMessageId,
+          }),
+        ),
+      );
+    } catch (err) {
+      this.logger.warn(
+        `setGameLinkScores: failed for user ${user.id}: ${(err as Error).message}`,
+      );
+    }
   }
 
   async findCurrentState(userId: string): Promise<LiteracyLessonState | null> {

@@ -2,8 +2,9 @@
 
 A WhatsApp adaptation of the Hindi ASER reading test, delivered INSIDE the
 normal lesson loop so every item also teaches. Hindi only. No dashboards
-yet. **No ASER-specific stids**: every item uses the lesson loop's own, and
-correctness is inferred from the next stid, as in a normal lesson.
+yet. **No ASER-specific stids** (except the 2026-12 first-test letter image
+below): every item uses the lesson loop's own, and correctness is inferred
+from the next stid, as in a normal lesson.
 
 ## Four tests
 
@@ -33,6 +34,33 @@ the current letter, so the loop leaves through its normal `…-last` return to
 word becomes the word item: "correct, now read X"), otherwise on a spare
 bank word (practice only; the test is over). `aserLetters.done` stops
 counting, so a drill inside that word is ordinary.
+
+## 2026-12: first-test letter image (run 1 only)
+
+Decided with David. Applies to a student's FIRST run (run 1, started at
+words) when its first word is answered wrong (or empty). Later runs and a
+right first word are unchanged.
+
+1. First word wrong → no letter drill on it. Stid `word-aser-skipToLetters`
+   shows ONE image of र ल म क ज: "say any letter". Word test: 0–1,
+   undecided. `AserState.letterImage = 'pending'`, stage letter.
+2. Image, one try. Any pictured letter said on its own (markLetter's rules
+   and hardcodes) passes; other letters don't matter; empty = fail.
+   - Pass → `aser-letterImage-correct` + the letter test's normal opening
+     stid. `letterImage = 'passed'`; the image itself is not counted.
+   - Fail → letter level failed 0–1, run over (beginner → level 2), game
+     link stid `aser-letterImage-incorrect`.
+   - No answer before the lesson goes stale (2 min) = fail: the next
+     message gets the game link + the new lesson's word (no stale prompt).
+3. Normal letter test (4 right / 7 wrong). Pass → the word test goes on
+   with its one wrong word, normal rules. Fail → run over (beginner),
+   game link stid `aser-letters-failed` (instead of the `…-last` return to a
+   practice word). A resumed letter test keeps this (`gameLinkOnFail`).
+4. Game link: the lesson completes on the game-link stid (text media with
+   the games URL, uploaded by Tom); क ब र स are set to -7.01 (not a
+   whole / half number, so word selection treats them as graded); the
+   chained next lesson is a normal level-2 word selected after that write
+   (`${word}-start-word-initial` follows in the same reply).
 
 ## Routing (`recordAserAnswer`)
 

@@ -1936,3 +1936,119 @@ describe('machine — ASER letter test (one lesson over the bank letters)', () =
     a.stop();
   });
 });
+
+// ─── First-test letter image (aserLetterImage) ──────────────────────────────
+
+describe('machine — first-test letter image', () => {
+  const ASER = { run: 1 } as never;
+  function firstWord(): ActorHandle {
+    const actor = createActor(machine, {
+      input: {
+        word: 'जय',
+        userMessageId: 'mm-1',
+        aser: ASER,
+        aserLetterImage: { letters: ['छ', 'च', 'व'], wordIfPassed: 'कप' },
+      },
+    });
+    actor.start();
+    return {
+      send: (event) => actor.send(event),
+      snap: () => actor.getSnapshot(),
+      stop: () => actor.stop(),
+    };
+  }
+
+  it('first word right → the normal completion', () => {
+    mockMarkWord.mockReturnValue(true);
+    const a = firstWord();
+    a.send({ type: 'ANSWER', studentAnswer: 'जय' });
+    expect(a.snap().context.stateTransitionId).toBe(
+      'जय-word-complete-correct-first',
+    );
+    a.stop();
+  });
+
+  it('first word wrong (or empty) → the letter image, no letter drill, no scores', () => {
+    for (const answer of ['xx', '']) {
+      mockMarkWord.mockReturnValue(false);
+      const a = firstWord();
+      a.send({ type: 'ANSWER', studentAnswer: answer });
+      const snap = a.snap();
+      expect(snap.value).toBe('aserLetterImage');
+      expect(snap.context.stateTransitionId).toBe('word-aser-skipToLetters');
+      expect(snap.context.answerCorrect).toBe(false);
+      expect(snap.context.wordErrors).toBe(0);
+      expect(snap.context.pendingIncorrect).toEqual([]);
+      a.stop();
+    }
+  });
+
+  it('a pictured letter named → the ASER letter test with the game link on a fail', () => {
+    mockMarkWord.mockReturnValue(false);
+    const a = firstWord();
+    a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+    mockMarkLetter.mockImplementation(
+      ({ correctAnswer }: { correctAnswer: string }) => correctAnswer === 'म',
+    );
+    a.send({ type: 'ANSWER', studentAnswer: 'म' });
+    const snap = a.snap();
+    expect(snap.value).toBe('letter');
+    expect(snap.context.stateTransitionId).toBe('aser-letterImage-correct');
+    expect(snap.context.wrongLetters).toEqual(['छ', 'च', 'व']);
+    expect(snap.context.word).toBe('कप');
+    expect(snap.context.aserLetterImage).toBeNull();
+    expect(snap.context.aserLetters).toMatchObject({
+      correct: 0,
+      incorrect: 0,
+      gameLinkOnFail: true,
+      wordIfPassed: 'कप',
+    });
+    a.stop();
+    mockMarkLetter.mockReset();
+  });
+
+  it('no pictured letter (or no answer) → the lesson ends on the game link', () => {
+    for (const answer of ['xx', '']) {
+      mockMarkWord.mockReturnValue(false);
+      mockMarkLetter.mockReturnValue(false);
+      const a = firstWord();
+      a.send({ type: 'ANSWER', studentAnswer: 'xx' });
+      a.send({ type: 'ANSWER', studentAnswer: answer });
+      const snap = a.snap();
+      expect(snap.status).toBe('done');
+      expect(snap.context.stateTransitionId).toBe('aser-letterImage-incorrect');
+      expect(snap.context.answerCorrect).toBe(false);
+      a.stop();
+    }
+  });
+
+  it('on the image path the 7th wrong letter ends the lesson on the game link', () => {
+    mockMarkLetter.mockReturnValue(false);
+    const actor = createActor(machine, {
+      input: {
+        word: 'कप',
+        userMessageId: 'mm-1',
+        aser: ASER,
+        aserLetters: {
+          letters: ['घ', 'ट'],
+          correct: 1,
+          incorrect: 6,
+          wordIfPassed: 'कप',
+          wordIfFailed: 'कप',
+          gameLinkOnFail: true,
+        },
+      },
+    });
+    actor.start();
+    actor.send({ type: 'ANSWER', studentAnswer: 'x' });
+    const snap = actor.getSnapshot();
+    expect(snap.status).toBe('done');
+    expect(snap.context.stateTransitionId).toBe('aser-letters-failed');
+    expect(snap.context.pendingIncorrect).toEqual(['घ']);
+    expect(snap.context.aserLetters).toMatchObject({
+      incorrect: 7,
+      done: true,
+    });
+    actor.stop();
+  });
+});

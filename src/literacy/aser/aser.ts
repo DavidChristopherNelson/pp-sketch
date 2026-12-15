@@ -93,6 +93,42 @@ export const ASER_PARAGRAPH_ATTEMPTS = 2;
 export const ASER_PARAGRAPH_PASSAGE_LEVEL = 9;
 export const ASER_STORY_PASSAGE_LEVEL = 10;
 
+// ─── First-test letter image (2026-12) ───────────────────────────────────────
+// Only in a student's FIRST run (run 1, started at words): when its first
+// word is wrong there is no letter drill on that word — the lesson jumps to
+// the letter level and shows ONE image of these letters, asking for any of
+// them (no second chance; an empty or late answer is a fail).
+// - Any of them named (markLetter, the letter on its own) → the normal
+//   letter test. If that passes, the word test goes on with its one wrong
+//   word; if it fails → the game link (below).
+// - None named → the letter level is failed (0 right / 1 wrong) → the game
+//   link.
+// Game link: the run ends (beginner → placed at level 2), क ब र स are set to
+// ASER_GAME_LINK_SCORE and the lesson completes on a game-link stid (text
+// media uploaded by Tom); the next lesson's `${word}-start-word-initial`
+// follows in the same reply.
+export const ASER_LETTER_IMAGE_LETTERS: readonly string[] = [
+  'र',
+  'ल',
+  'म',
+  'क',
+  'ज',
+];
+export const ASER_SKIP_TO_LETTERS_STID = 'word-aser-skipToLetters';
+// Followed by the letter test's own opening stid
+// (`${letter}-word-routeWrongLetter-drillLetters`, appended by the service).
+export const ASER_LETTER_IMAGE_CORRECT_STID = 'aser-letterImage-correct';
+export const ASER_LETTER_IMAGE_INCORRECT_STID = 'aser-letterImage-incorrect';
+export const ASER_LETTERS_FAILED_STID = 'aser-letters-failed';
+export const ASER_GAME_LINK_STIDS: ReadonlySet<string> = new Set([
+  ASER_LETTER_IMAGE_INCORRECT_STID,
+  ASER_LETTERS_FAILED_STID,
+]);
+export const ASER_GAME_LINK_LETTERS: readonly string[] = ['क', 'ब', 'र', 'स'];
+// Not a whole or half number, so the word selection treats these letters as
+// graded (reviewed), not as seed values.
+export const ASER_GAME_LINK_SCORE = -7.01;
+
 // Test schedule (all-time active hours, users/active-time.ts rule):
 // right after onboarding (milestone 0 — the student's first lesson ever),
 // then after the lesson that reaches 2 h, 5 h, 10 h and every 5 h after.
@@ -163,6 +199,9 @@ export interface AserState {
   // for a retest that ended early (no passage to deliver): its result is
   // incomplete, so the student keeps their level.
   placementLevel: number | null;
+  // First-test letter image (run 1 only): pending while the image awaits
+  // its answer, then passed / failed. Undefined when it was never shown.
+  letterImage?: 'pending' | 'passed' | 'failed';
 }
 
 export function newAserState(
@@ -310,6 +349,35 @@ export function recordAserAnswer(
   return afterDecision(s, stage);
 }
 
+// Does the next word open with the first-test letter image on a miss? Only
+// the very first word of a student's first run (which starts at words).
+export function aserLetterImageOffered(state: AserState): boolean {
+  const w = state.counts.word;
+  return (
+    state.run === 1 &&
+    state.startStage === 'word' &&
+    state.status === 'in_progress' &&
+    state.letterImage === undefined &&
+    w.correct + w.incorrect === 0
+  );
+}
+
+// No letter on the image named (or no answer in time): the letter level is
+// failed with one wrong answer, which ends the run.
+export function failLetterImage(state: AserState): AserState {
+  const prev = state.counts.letter;
+  const s: AserState = {
+    ...state,
+    letterImage: 'failed',
+    counts: {
+      ...state.counts,
+      letter: { correct: prev.correct, incorrect: prev.incorrect + 1 },
+    },
+    outcomes: { ...state.outcomes, letter: 'failed' },
+  };
+  return afterDecision(s, 'letter');
+}
+
 // Records a drill word from a paragraph read (kept out of the story).
 export function recordParagraphDrill(
   state: AserState,
@@ -402,6 +470,30 @@ export function applyAserTurn(
     );
   } else if (s.item && !s.item.answered) {
     s = recordAserAnswer(s, turn.answerCorrect === true);
+  }
+  // First-test letter image: the first word's miss jumps to letters; the
+  // image's answer passes on to the letter test or fails the level.
+  if (s.status === 'in_progress') {
+    if (turn.stateTransitionId === ASER_SKIP_TO_LETTERS_STID) {
+      // The image is a letter-level item (kept out of progression like the
+      // letter test); it is not a bank letter, so `used` is untouched.
+      s = {
+        ...s,
+        stage: 'letter',
+        letterImage: 'pending',
+        item: {
+          stage: 'letter',
+          value: ASER_LETTER_IMAGE_LETTERS.join(''),
+          answered: true,
+        },
+      };
+    } else if (s.letterImage === 'pending') {
+      if (turn.stateTransitionId === ASER_LETTER_IMAGE_CORRECT_STID) {
+        s = { ...s, letterImage: 'passed' };
+      } else if (turn.stateTransitionId === ASER_LETTER_IMAGE_INCORRECT_STID) {
+        s = failLetterImage(s);
+      }
+    }
   }
   if (
     after?.done &&

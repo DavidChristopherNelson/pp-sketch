@@ -281,6 +281,16 @@ level 9 (literacy-lesson.machine.ts `READ_SPEED_GATE_FROM_LEVEL`).
   this turn's answer, and for the letter test the change in the machine's
   `aserLetters` counts and the asked letter `wrongLetters[0]`). Comprehension
   taps carry `aser` unchanged.
+- 2026-12, first-test letter image (aser/aser.prompt.md): on
+  `aser-letterImage-correct` the service appends
+  `${wrongLetters[0]}-word-routeWrongLetter-drillLetters`. On a game-link stid
+  (`aser-letterImage-incorrect` / `aser-letters-failed`) with the run done it
+  sets क ब र स to -7.01 (`setGameLinkScores`, ScoreService.create, best
+  effort) after grading; the caller chains the next lesson on isComplete, so
+  it is selected after the write at the placement level (2). A fresh start
+  whose plan has `gameLinkStid` (image left unanswered) writes the scores
+  before selecting and returns [gameLinkStid, the new lesson's stid] — no
+  stale prompt.
 - selectNextString: ASER rows excluded from recent_rows and
   lifetime_done_count; every student is held at the base while
   recent_rows < 8 (2026-11 — was an ASER-only hold, others dropped to the

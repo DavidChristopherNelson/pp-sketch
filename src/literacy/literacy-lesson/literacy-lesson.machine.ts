@@ -15,7 +15,15 @@ import {
   selectDrillWord,
 } from './sentence-assessment';
 import { identifyWrongLetters } from './spelled-out.utils';
-import { aserCountVerdict, type AserState } from '../aser/aser';
+import {
+  aserCountVerdict,
+  ASER_LETTER_IMAGE_CORRECT_STID,
+  ASER_LETTER_IMAGE_INCORRECT_STID,
+  ASER_LETTER_IMAGE_LETTERS,
+  ASER_LETTERS_FAILED_STID,
+  ASER_SKIP_TO_LETTERS_STID,
+  type AserState,
+} from '../aser/aser';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -85,6 +93,18 @@ interface Context {
     done: boolean;
     wordIfPassed: string;
     wordIfFailed: string;
+    // First-test letter image path (2026-12): the deciding wrong answer
+    // ends the lesson on the game link instead of the `…-last` return.
+    gameLinkOnFail?: boolean;
+  } | null;
+  // First-test letter image (2026-12, aser/aser.ts): run 1's first word.
+  // A miss skips the word's letter drill and shows the letter image
+  // (`aserLetterImage`); a named letter starts the letter test over
+  // `letters`, returning to `wordIfPassed`. Cleared once used. Null
+  // otherwise; old snapshots rehydrate with undefined.
+  aserLetterImage: {
+    letters: string[];
+    wordIfPassed: string;
   } | null;
   // ASER test state riding along (aser/aser.ts). The machine never reads or
   // changes it; LiteracyLessonService advances it between turns. Null (or
@@ -177,6 +197,28 @@ function sentenceArgs(context: Context, event: AnswerEvent) {
 
 const NO_IMAGE_LETTERS = new Set(['ञ', 'ण']);
 
+// First-test letter image: any of the pictured letters, said on its own
+// (markLetter's rules and hardcodes), passes. Empty-safe: no answer = fail.
+function namesImageLetter(studentAnswer: string | undefined): boolean {
+  if (!studentAnswer || studentAnswer.trim() === '') return false;
+  return ASER_LETTER_IMAGE_LETTERS.some((letter) =>
+    markLetter({ correctAnswer: letter, studentAnswer }),
+  );
+}
+
+// ASER letter test on the first-test letter image path: a wrong answer now
+// fails it (→ the game link, ending the lesson).
+function aserLetterFailsOnWrong(context: Context): boolean {
+  const a = context.aserLetters;
+  return (
+    a != null &&
+    !a.done &&
+    a.gameLinkOnFail === true &&
+    aserCountVerdict({ correct: a.correct, incorrect: a.incorrect + 1 }) ===
+      'failed'
+  );
+}
+
 // ASER letter test: a right answer now decides it (→ the `…-last` exit).
 function aserLetterEndsOnCorrect(context: Context): boolean {
   const a = context.aserLetters;
@@ -219,7 +261,9 @@ export const machine = setup({
         incorrect: number;
         wordIfPassed: string;
         wordIfFailed: string;
+        gameLinkOnFail?: boolean;
       };
+      aserLetterImage?: { letters: string[]; wordIfPassed: string };
       aser?: AserState | null;
     },
   },
@@ -318,8 +362,17 @@ export const machine = setup({
             done: false,
             wordIfPassed: aserLetters.wordIfPassed,
             wordIfFailed: aserLetters.wordIfFailed,
+            gameLinkOnFail: aserLetters.gameLinkOnFail === true,
           }
         : null,
+      // Word lessons only (never alongside the letter test or a passage).
+      aserLetterImage:
+        input.aserLetterImage && !aserLetters && !sentence
+          ? {
+              letters: [...input.aserLetterImage.letters],
+              wordIfPassed: input.aserLetterImage.wordIfPassed,
+            }
+          : null,
       aser: input.aser ?? null,
       sentenceErrors: 0,
       wrongLetters: aserLetters ? [...aserLetters.letters] : [],
@@ -574,6 +627,31 @@ export const machine = setup({
       ],
       on: {
         ANSWER: [
+          // First-test letter image: run 1's first word answered wrong (or
+          // not at all) — no letter drill on it, straight to the letter
+          // image. Empty-safe, so it runs before the checkAnswer guards.
+          {
+            guard: ({ context, event }) =>
+              event.type === 'ANSWER' &&
+              context.aserLetterImage != null &&
+              context.sentence == null &&
+              context.wordErrors === 0 &&
+              (!event.studentAnswer ||
+                event.studentAnswer.trim() === '' ||
+                !markWord({
+                  correctAnswer: context.word,
+                  studentAnswer: event.studentAnswer,
+                })),
+            target: 'aserLetterImage',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                answerCorrect: () => false,
+                answer: () => ASER_LETTER_IMAGE_LETTERS.join(' '),
+                stateTransitionId: () => ASER_SKIP_TO_LETTERS_STID,
+              }),
+            ],
+          },
           // (Sentence drill) student got the drilled word correct on the first
           // try — mark its letters correct and return for the sentence retry.
           {
@@ -818,6 +896,57 @@ export const machine = setup({
       },
     },
 
+    // First-test letter image: one image of ASER_LETTER_IMAGE_LETTERS, "say
+    // any letter you can see". One try. A named letter starts the ASER letter
+    // test (the service appends its opening stid); none ends the lesson on
+    // the game link.
+    aserLetterImage: {
+      on: {
+        ANSWER: [
+          {
+            guard: ({ context, event }) =>
+              event.type === 'ANSWER' &&
+              context.aserLetterImage != null &&
+              context.aserLetterImage.letters.length > 0 &&
+              namesImageLetter(event.studentAnswer),
+            target: 'routeWrongLetter',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign(({ context }) => {
+                const img = context.aserLetterImage!;
+                return {
+                  answerCorrect: true,
+                  stateTransitionId: ASER_LETTER_IMAGE_CORRECT_STID,
+                  wrongLetters: [...img.letters],
+                  word: img.wordIfPassed,
+                  aserLetters: {
+                    correct: 0,
+                    incorrect: 0,
+                    done: false,
+                    wordIfPassed: img.wordIfPassed,
+                    wordIfFailed: img.wordIfPassed,
+                    gameLinkOnFail: true,
+                  },
+                  aserLetterImage: null,
+                };
+              }),
+            ],
+          },
+          {
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                answerCorrect: () => false,
+                stateTransitionId: () => ASER_LETTER_IMAGE_INCORRECT_STID,
+                aserLetterImage: () => null,
+              }),
+            ],
+          },
+        ],
+      },
+    },
+
     routeWrongLetter: {
       always: [
         {
@@ -873,6 +1002,26 @@ export const machine = setup({
                 pendingCorrect: ({ context }) => [context.wrongLetters[0]],
               }),
               { type: 'dropFirstWrongLetter' },
+            ],
+          },
+          // First-test letter image path: this wrong answer fails the ASER
+          // letter test — end the lesson on the game link.
+          {
+            guard: and([
+              not({ type: 'checkAnswer', params: { fn: markLetter } }),
+              ({ context }) => aserLetterFailsOnWrong(context),
+            ]),
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                pendingIncorrect: ({ context }) => [context.wrongLetters[0]],
+              }),
+              COUNT_WRONG,
+              assign({
+                answerCorrect: () => false,
+                stateTransitionId: () => ASER_LETTERS_FAILED_STID,
+              }),
             ],
           },
           // Student got the letter wrong, mark the letter as incorrect and go to the image state.
@@ -1149,6 +1298,26 @@ export const machine = setup({
               }),
               { type: 'dropFirstWrongLetter' },
               { type: 'resetToZero', params: { keys: 'letterNoImageErrors' } },
+            ],
+          },
+          // First-test letter image path: this wrong answer fails the ASER
+          // letter test — end the lesson on the game link.
+          {
+            guard: and([
+              ({ context }) => context.letterNoImageErrors === 0,
+              ({ context }) => aserLetterFailsOnWrong(context),
+            ]),
+            target: 'complete',
+            actions: [
+              { type: 'clearPendingScores' },
+              assign({
+                pendingIncorrect: ({ context }) => [context.wrongLetters[0]],
+              }),
+              COUNT_WRONG,
+              assign({
+                answerCorrect: () => false,
+                stateTransitionId: () => ASER_LETTERS_FAILED_STID,
+              }),
             ],
           },
           // Student got the letter wrong first go, mark the letter as incorrect and go to the letterNoImage state.
