@@ -1159,7 +1159,10 @@ describe('processWabotInboundJob — span attributes', () => {
     const mocks = makeMocks();
     await runJob(createAudioJob(), mocks);
     const calls = mockSpanSetAttribute.mock.calls;
-    expect(calls).toContainEqual(['wabot.wamid', 'wamid-test-1']);
+    expect(calls).toContainEqual([
+      'wabot.wamid',
+      expect.stringMatching(/^m_[0-9a-f]{10}$/),
+    ]);
     expect(calls).toContainEqual(['wabot.message.type', 'audio']);
     expect(calls).toContainEqual(['wabot.consecutive', false]);
     expect(calls).toContainEqual(['pp.path', 'audio-reply']);

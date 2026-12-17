@@ -33,7 +33,7 @@ export class WabotOutboundService {
           'wabot.user.external_id_hash',
           toLogId(options.user_external_id),
         );
-        span.setAttribute('wabot.wamid', options.wamid);
+        span.setAttribute('wabot.wamid', toLogId(options.wamid, 'm'));
 
         try {
           const requestBody: SendMessageRequest = {

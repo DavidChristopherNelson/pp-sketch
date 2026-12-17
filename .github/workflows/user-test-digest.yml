@@ -15,6 +15,10 @@ on:
         description: 'Prefix subject with [TEST] (true/false)'
         required: false
         default: 'false'
+      force_plain:
+        description: 'Skip Claude and send the plain backup digest (true/false)'
+        required: false
+        default: 'false'
 
 permissions:
   contents: read
@@ -39,28 +43,60 @@ jobs:
 
       - name: Fetch digest input
         env:
-          GRAFANA_URL: ${{ secrets.GRAFANA_STAGING_URL }}
-          GRAFANA_API_KEY: ${{ secrets.GRAFANA_STAGING_API_KEY }}
+          GRAFANA_LOKI_URL: ${{ secrets.GRAFANA_LOKI_URL }}
+          GRAFANA_LOKI_USER: ${{ secrets.GRAFANA_LOKI_USER }}
+          GRAFANA_PROM_URL: ${{ secrets.GRAFANA_PROM_URL }}
+          GRAFANA_PROM_USER: ${{ secrets.GRAFANA_PROM_USER }}
+          GRAFANA_TEMPO_URL: ${{ secrets.GRAFANA_TEMPO_URL }}
+          GRAFANA_TEMPO_USER: ${{ secrets.GRAFANA_TEMPO_USER }}
+          GRAFANA_READ_TOKEN: ${{ secrets.GRAFANA_READ_TOKEN }}
         run: |
           bash scripts/fetch-digest-data.sh user-test \
             "${{ inputs.since }}" "${{ inputs.user_id }}"
 
+      # This repo is public, so this job's output is too: never print report or
+      # log text here. If Claude fails, the plain digest goes out instead.
       - name: Summarize with Claude
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GRAFANA_URL: ${{ secrets.GRAFANA_STAGING_URL }}
-          GRAFANA_API_KEY: ${{ secrets.GRAFANA_STAGING_API_KEY }}
+          GRAFANA_LOKI_URL: ${{ secrets.GRAFANA_LOKI_URL }}
+          GRAFANA_LOKI_USER: ${{ secrets.GRAFANA_LOKI_USER }}
+          GRAFANA_PROM_URL: ${{ secrets.GRAFANA_PROM_URL }}
+          GRAFANA_PROM_USER: ${{ secrets.GRAFANA_PROM_USER }}
+          GRAFANA_TEMPO_URL: ${{ secrets.GRAFANA_TEMPO_URL }}
+          GRAFANA_TEMPO_USER: ${{ secrets.GRAFANA_TEMPO_USER }}
+          GRAFANA_READ_TOKEN: ${{ secrets.GRAFANA_READ_TOKEN }}
+          FORCE_PLAIN: ${{ inputs.force_plain || 'false' }}
         run: |
           PROMPT="$(cat prompts/user-test-digest.md)
           ---
           INPUT: /tmp/digest-input.json (read it via Bash). Write the digest to stdout. Window: ${{ inputs.since }}, user_id: '${{ inputs.user_id }}'."
-          claude -p "$PROMPT" \
+          reason=""
+          if [[ "$FORCE_PLAIN" == "true" ]]; then
+            reason="test of the backup report"
+          elif ! timeout 480 claude -p "$PROMPT" \
             --model claude-fable-5 \
-            --allowed-tools 'Bash(cat:*) Bash(jq:*) Bash(curl:*) Bash(grep:*) Bash(bash scripts/grafana-query.sh:*) Read Glob Grep' \
+            --allowed-tools 'Bash(cat:*) Bash(jq:*) Bash(grep:*) Bash(bash scripts/grafana-query.sh:*) Read Glob Grep' \
             --max-turns 40 \
-            > /tmp/digest.md
+            > /tmp/digest.raw.md 2> /tmp/digest.err; then
+            if cat /tmp/digest.raw.md /tmp/digest.err | grep -qi 'credit balance is too low'; then
+              reason="the Claude account is out of credit"
+            elif cat /tmp/digest.raw.md /tmp/digest.err | grep -qiE 'invalid.*api.key|authentication'; then
+              reason="Claude rejected the API key"
+            else
+              reason="Claude failed or took longer than 8 minutes"
+            fi
+          else
+            # Drop any preamble before the severity line.
+            sed -i -n '/^\[SEVERITY:[A-Z]*\]/,$p' /tmp/digest.raw.md
+            [[ -s /tmp/digest.raw.md ]] || reason="Claude returned an incomplete report"
+          fi
+          if [[ -n "$reason" ]]; then
+            echo "::warning::Sending the plain digest: $reason"
+            bash scripts/plain-digest.sh "$reason" > /tmp/digest.raw.md
+          fi
+          scripts/scrub-pii.sh < /tmp/digest.raw.md > /tmp/digest.md
           test -s /tmp/digest.md
-          head -1 /tmp/digest.md
 
       - name: Parse severity + render HTML
         id: render
@@ -99,13 +135,3 @@ jobs:
             -H "Authorization: Bearer ${RESEND_API_KEY}" \
             -H 'Content-Type: application/json' \
             -d "$body"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: user-test-digest-${{ github.run_id }}
-          path: |
-            /tmp/digest-input.json
-            /tmp/digest.md
-            /tmp/digest.html
-          retention-days: 30

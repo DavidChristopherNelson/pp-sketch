@@ -13,6 +13,10 @@ on:
         description: 'Prefix subject with [TEST] (true/false)'
         required: false
         default: 'false'
+      force_plain:
+        description: 'Skip Claude and send the plain backup digest (true/false)'
+        required: false
+        default: 'false'
 
 permissions:
   contents: read
@@ -41,43 +45,60 @@ jobs:
 
       - name: Fetch digest input
         env:
-          GRAFANA_URL: ${{ secrets.GRAFANA_URL }}
-          GRAFANA_API_KEY: ${{ secrets.GRAFANA_API_KEY }}
-          # Load-test metrics live on the staging Grafana instance
-          GRAFANA_STAGING_URL: ${{ secrets.GRAFANA_STAGING_URL }}
-          GRAFANA_STAGING_API_KEY: ${{ secrets.GRAFANA_STAGING_API_KEY }}
+          GRAFANA_LOKI_URL: ${{ secrets.GRAFANA_LOKI_URL }}
+          GRAFANA_LOKI_USER: ${{ secrets.GRAFANA_LOKI_USER }}
+          GRAFANA_PROM_URL: ${{ secrets.GRAFANA_PROM_URL }}
+          GRAFANA_PROM_USER: ${{ secrets.GRAFANA_PROM_USER }}
+          GRAFANA_TEMPO_URL: ${{ secrets.GRAFANA_TEMPO_URL }}
+          GRAFANA_TEMPO_USER: ${{ secrets.GRAFANA_TEMPO_USER }}
+          GRAFANA_READ_TOKEN: ${{ secrets.GRAFANA_READ_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           bash scripts/fetch-digest-data.sh daily "${{ inputs.window || '24h' }}"
 
+      # This repo is public, so this job's output is too: never print report or
+      # log text here. If Claude fails, the plain digest goes out instead.
       - name: Summarize with Claude
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GRAFANA_URL: ${{ secrets.GRAFANA_URL }}
-          GRAFANA_API_KEY: ${{ secrets.GRAFANA_API_KEY }}
+          GRAFANA_LOKI_URL: ${{ secrets.GRAFANA_LOKI_URL }}
+          GRAFANA_LOKI_USER: ${{ secrets.GRAFANA_LOKI_USER }}
+          GRAFANA_PROM_URL: ${{ secrets.GRAFANA_PROM_URL }}
+          GRAFANA_PROM_USER: ${{ secrets.GRAFANA_PROM_USER }}
+          GRAFANA_TEMPO_URL: ${{ secrets.GRAFANA_TEMPO_URL }}
+          GRAFANA_TEMPO_USER: ${{ secrets.GRAFANA_TEMPO_USER }}
+          GRAFANA_READ_TOKEN: ${{ secrets.GRAFANA_READ_TOKEN }}
+          FORCE_PLAIN: ${{ inputs.force_plain || 'false' }}
         run: |
-          echo "Input file size: $(wc -c </tmp/digest-input.json) bytes — primary: $(jq '.primary_logs.total_streams // 0' </tmp/digest-input.json) raw streams, $(jq '.primary_logs.clusters | length' </tmp/digest-input.json) compacted clusters, $(jq '.primary_logs.total_lines // 0' </tmp/digest-input.json) total log lines"
           PROMPT="$(cat prompts/daily-digest.md)
           ---
           INPUT: /tmp/digest-input.json (read it via Bash). Write the digest to stdout. Today is $(date -u +%Y-%m-%d)."
-          set +e
-          claude -p "$PROMPT" \
+          reason=""
+          if [[ "$FORCE_PLAIN" == "true" ]]; then
+            reason="test of the backup report"
+          elif ! timeout 480 claude -p "$PROMPT" \
             --model claude-fable-5 \
-            --allowed-tools 'Bash(cat:*) Bash(jq:*) Bash(curl:*) Bash(grep:*) Bash(bash scripts/grafana-query.sh:*) Read Glob Grep' \
+            --allowed-tools 'Bash(cat:*) Bash(jq:*) Bash(grep:*) Bash(bash scripts/grafana-query.sh:*) Read Glob Grep' \
             --max-turns 100 \
-            > /tmp/digest.md 2> /tmp/digest.err
-          claude_exit=$?
-          set -e
-          echo "claude exit code: $claude_exit"
-          echo "--- claude stderr (last 100 lines) ---"
-          tail -n 100 /tmp/digest.err || true
-          echo "--- claude stdout size: $(wc -c </tmp/digest.md 2>/dev/null || echo 0) bytes ---"
-          echo "--- claude stdout (first 50 lines) ---"
-          head -50 /tmp/digest.md || true
-          echo "--- end ---"
-          if [[ $claude_exit -ne 0 ]]; then exit $claude_exit; fi
+            > /tmp/digest.raw.md 2> /tmp/digest.err; then
+            if cat /tmp/digest.raw.md /tmp/digest.err | grep -qi 'credit balance is too low'; then
+              reason="the Claude account is out of credit"
+            elif cat /tmp/digest.raw.md /tmp/digest.err | grep -qiE 'invalid.*api.key|authentication'; then
+              reason="Claude rejected the API key"
+            else
+              reason="Claude failed or took longer than 8 minutes"
+            fi
+          else
+            # Drop any preamble before the severity line.
+            sed -i -n '/^\[SEVERITY:[A-Z]*\]/,$p' /tmp/digest.raw.md
+            [[ -s /tmp/digest.raw.md ]] || reason="Claude returned an incomplete report"
+          fi
+          if [[ -n "$reason" ]]; then
+            echo "::warning::Sending the plain digest: $reason"
+            bash scripts/plain-digest.sh "$reason" > /tmp/digest.raw.md
+          fi
+          scripts/scrub-pii.sh < /tmp/digest.raw.md > /tmp/digest.md
           test -s /tmp/digest.md
-          head -1 /tmp/digest.md
 
       - name: Parse severity + render HTML
         id: render
@@ -117,17 +138,6 @@ jobs:
             -H 'Content-Type: application/json' \
             -d "$body"
 
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: digest-${{ github.run_id }}
-          path: |
-            /tmp/digest-input.json
-            /tmp/digest.md
-            /tmp/digest.html
-            /tmp/digest.err
-          retention-days: 30
-
       # A failed digest must still produce an email — silence reads as "all OK".
       - name: Notify failure
         if: failure()
@@ -136,13 +146,15 @@ jobs:
           DIGEST_RECIPIENTS: ${{ secrets.DIGEST_RECIPIENTS }}
         run: |
           recipients_json=$(printf '%s' "$DIGEST_RECIPIENTS" | jq -R 'split(",")')
+          reason=$(cat /tmp/digest-failure.txt 2>/dev/null || true)
+          [[ -n "$reason" ]] || reason="a step failed before the report was ready; see the run"
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           body=$(jq -n \
             --arg from 'noreply@padhaipal.com' \
             --argjson to "$recipients_json" \
             --arg subject "[FAILED] PadhaiPal daily digest — $(date -u +%Y-%m-%d)" \
-            --arg html "<p>Digest run failed before an email could be produced: <a href=\"${run_url}\">view run</a></p>" \
-            '{from:$from, to:$to, subject:$subject, html:$html}')
+            --arg reason "$reason" --arg url "$run_url" \
+            '("<p><b>Cause:</b> " + ($reason | @html) + "</p><p><a href=\"" + $url + "\">View run</a></p>") as $html | {from:$from, to:$to, subject:$subject, html:$html}')
           curl -fsS -X POST 'https://api.resend.com/emails' \
             -H "Authorization: Bearer ${RESEND_API_KEY}" \
             -H 'Content-Type: application/json' \

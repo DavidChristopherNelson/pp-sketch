@@ -86,6 +86,7 @@ import { GATE_JUDGE_MODEL, pickGateObservability } from './gate-shared';
  */
 const PASSAGE_GENERATION_TEMPERATURE_RATIO = 0.4;
 import { createQueue, QUEUE_NAMES } from '../interfaces/redis/queues';
+import { toLogId } from '../otel/pii';
 import type { OtelCarrier } from '../otel/otel.dto';
 import {
   MediaMetaData,
@@ -220,10 +221,10 @@ export class MediaMetaDataService {
       });
       if (!user) {
         this.logger.error(
-          `createWhatsappAudioMedia: user not found for external_id ${validated.user_external_id}`,
+          `createWhatsappAudioMedia: user not found for external_id ${toLogId(validated.user_external_id!)}`,
         );
         throw new NotFoundException(
-          `User not found for external_id ${validated.user_external_id}`,
+          `User not found for external_id ${toLogId(validated.user_external_id!)}`,
         );
       }
       userId = user.id;
@@ -409,10 +410,10 @@ export class MediaMetaDataService {
       });
       if (!user) {
         this.logger.error(
-          `createTextMedia: user not found for external_id ${validated.user_external_id}`,
+          `createTextMedia: user not found for external_id ${toLogId(validated.user_external_id!)}`,
         );
         throw new NotFoundException(
-          `User not found for external_id ${validated.user_external_id}`,
+          `User not found for external_id ${toLogId(validated.user_external_id!)}`,
         );
       }
       userId = user.id;

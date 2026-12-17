@@ -71,4 +71,14 @@ describe('toLogId / getKey', () => {
       expect(() => toLogId('after-unset')).not.toThrow();
     });
   });
+
+  it("hashes message ids with an 'm' prefix", () => {
+    process.env.LOG_PII_HMAC_KEY = VALID_KEY_HEX;
+    jest.isolateModules(() => {
+      const { toLogId } = require('./pii');
+      expect(toLogId('wamid.HBgMOTE5OTk5OTk5OTk5FQ==', 'm')).toMatch(
+        /^m_[0-9a-f]{10}$/,
+      );
+    });
+  });
 });
