@@ -170,6 +170,10 @@ EOF
   (( metrics_failed )) && missing+=("load-test metrics")
   echo "metrics: $(jq -r 'to_entries | map("\(.key)=\(.value | if . == null then "null" else length end)") | join(" ")' "$out/loadtest.json")" >&2
 
+  # Claude may look traces up later; find out now if that would fail.
+  bash "$here/grafana-query.sh" traces api/search --data-urlencode "limit=1" > /dev/null 2> "$out/err" \
+    || { missing+=("traces"); cat "$out/err" >&2; }
+
   since_iso=$(date -u -d "@${start_sec}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "${start_sec}" +%Y-%m-%dT%H:%M:%SZ)
   gh run list --limit 100 --json conclusion,name,createdAt,headBranch,event,databaseId \
     --jq "map(select(.createdAt > \"${since_iso}\"))" > "$out/runs.json" 2>/dev/null \

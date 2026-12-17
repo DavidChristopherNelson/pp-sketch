@@ -35,6 +35,11 @@ fi
 
 base="${base%/}"
 base="https://${base#*://}"
+if [[ "$kind" == metrics ]]; then
+  # Accept the bare host and the remote-write address too.
+  base="${base%/push}"
+  [[ "$base" == */api/prom || "$base" == */prometheus ]] || base="${base}/api/prom"
+fi
 if [[ "$kind" == traces ]]; then
   # The portal shows the Tempo address with or without :443 and /tempo.
   base="${base%:443}"
