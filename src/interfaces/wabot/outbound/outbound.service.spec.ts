@@ -292,7 +292,7 @@ describe('WabotOutboundService.uploadMedia', () => {
     expect(mockSpanEnd).toHaveBeenCalledTimes(1);
   });
 
-  it('appends &user= to the query when user_external_id is provided', async () => {
+  it('sends user_external_id as a header, never in the URL', async () => {
     global.fetch = jest.fn().mockResolvedValue(
       fakeResponse({
         status: 200,
@@ -307,8 +307,10 @@ describe('WabotOutboundService.uploadMedia', () => {
       carrier,
       '911000123456',
     );
-    const [url] = (global.fetch as jest.Mock).mock.calls[0];
-    expect(url).toContain('&user=911000123456');
+    const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(url).not.toContain('911000123456');
+    expect(url).not.toContain('user=');
+    expect(init.headers['X-User-External-Id']).toBe('911000123456');
   });
 
   it('throws on 4XX after reading the response text for the log', async () => {

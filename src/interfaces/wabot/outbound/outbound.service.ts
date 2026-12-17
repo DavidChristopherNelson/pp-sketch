@@ -195,8 +195,9 @@ export class WabotOutboundService {
     media_type: string,
     otel_carrier: OtelCarrier,
     // Owner of the media when user-scoped (report-card preloads); absent for
-    // library media. wabot stubs the real upload for load-test users. Body is
-    // raw bytes, so this rides the query string like `otel`.
+    // library media. wabot stubs the real upload for load-test users. Sent
+    // as a header, never in the URL: tracing records URLs and this is a
+    // phone number.
     user_external_id?: string,
   ): Promise<{ wa_media_url: string }> {
     return tracer.startActiveSpan(
@@ -207,10 +208,7 @@ export class WabotOutboundService {
 
         try {
           const otelParam = encodeURIComponent(JSON.stringify(otel_carrier));
-          const userParam = user_external_id
-            ? `&user=${encodeURIComponent(user_external_id)}`
-            : '';
-          const url = `${this.baseUrl}/uploadMedia?otel=${otelParam}${userParam}`;
+          const url = `${this.baseUrl}/uploadMedia?otel=${otelParam}`;
           const ab = new ArrayBuffer(data.byteLength);
           new Uint8Array(ab).set(data);
           let response: Response;
@@ -221,6 +219,9 @@ export class WabotOutboundService {
                 'Content-Type': content_type,
                 'X-Media-Type': media_type,
                 'x-api-key': this.apiKey,
+                ...(user_external_id
+                  ? { 'X-User-External-Id': user_external_id }
+                  : {}),
               },
               body: ab,
             });
