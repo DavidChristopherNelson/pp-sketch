@@ -64,7 +64,7 @@ export class WabotInboundController {
         throw new BadRequestException('Invalid message payload: ' + detail);
       }
 
-      span.setAttribute('wabot.wamid', dto.message.id);
+      span.setAttribute('wabot.wamid', toLogId(dto.message.id, 'm'));
       span.setAttribute(
         'wabot.user.external_id_hash',
         toLogId(dto.message.from),

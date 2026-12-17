@@ -143,7 +143,7 @@ export async function processWabotInboundJob(
     payload.otel.carrier,
   );
 
-  span.setAttribute('wabot.wamid', payload.message.id);
+  span.setAttribute('wabot.wamid', toLogId(payload.message.id, 'm'));
   span.setAttribute(
     'wabot.user.external_id_hash',
     toLogId(payload.message.from),

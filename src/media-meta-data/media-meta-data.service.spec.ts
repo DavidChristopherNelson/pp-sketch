@@ -1,3 +1,5 @@
+process.env.LOG_PII_HMAC_KEY ??= '0'.repeat(64);
+
 // Unit tests for MediaMetaDataService. All collaborators (DB, cache,
 // wabot, STT, S3, queues) are mocked.
 
@@ -2184,7 +2186,9 @@ describe('createWhatsappAudioMedia — exact warn/error messages', () => {
       }),
     ).rejects.toThrow(NotFoundException);
     expect(error).toHaveBeenCalledWith(
-      'createWhatsappAudioMedia: user not found for external_id 919999990001',
+      expect.stringMatching(
+        /^createWhatsappAudioMedia: user not found for external_id u_[0-9a-f]{10}$/,
+      ),
     );
     error.mockRestore();
   });

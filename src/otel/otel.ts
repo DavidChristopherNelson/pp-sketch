@@ -174,7 +174,13 @@ export function initOtel(): NodeSDK {
     // auto-instrumentation bundle only hooks the legacy http/https
     // modules, missing all fetch traffic.
     instrumentations: [
-      getNodeAutoInstrumentations(),
+      getNodeAutoInstrumentations({
+        // Redis keys embed phone numbers and message ids; record only the
+        // command name on spans, never its arguments.
+        '@opentelemetry/instrumentation-ioredis': {
+          dbStatementSerializer: (command) => command,
+        },
+      }),
       new UndiciInstrumentation(),
     ],
   });
